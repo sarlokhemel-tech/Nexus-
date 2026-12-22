@@ -14,8 +14,9 @@ class Store(private val c: Context) {
         set(v) = p.edit().putString("rules", JSONArray(v).toString()).apply()
     fun put(r: JSONObject) { rules = rules.filter { it.getString("id") != r.getString("id") } + r }
     fun remove(r: JSONObject) { rules = rules.filter { it.getString("id") != r.getString("id") } }
-    fun task(r: JSONObject) = r.optJSONObject("task")?.let { Task(r.getString("id"), it.getString("type"), it.getString("target"), it.getInt("min")) }
-    val tasks get() = rules.mapNotNull { task(it) }
+    fun tasksOf(r: JSONObject): List<Task> = r.optJSONArray("tasks")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map {
+        Task(it.getString("id"), it.getString("type"), it.getString("target"), it.getInt("min")) } } ?: emptyList()
+    val tasks get() = rules.flatMap { tasksOf(it) }
     fun today(): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
     fun num(k: String) = p.getInt(today() + k, 0)
     fun add(k: String, n: Int = 1) = p.edit().putInt(today() + k, num(k) + n).apply()
@@ -34,8 +35,10 @@ class Store(private val c: Context) {
     }
     fun active(r: JSONObject): Boolean {
         if (!r.optBoolean("on") || !p.getBoolean("on_" + r.optString("kind"), true) || !near(r)) return false
-        val t = task(r)
-        if (t != null && over(t)) return false
+        // A lockout with nothing selected never turns on
+        if (r.optString("kind") != "quick" && r.optInt("mode") == 0 && r.list("apps").isEmpty() && r.list("sites").isEmpty()) return false
+        val t = tasksOf(r)
+        if (t.isNotEmpty() && t.all { over(it) }) return false
         return if (r.optString("kind") == "reg") scheduled(r) else System.currentTimeMillis() < time("u" + r.getString("id"))
     }
     fun blocks(r: JSONObject, pkg: String) = when (r.optInt("mode")) { 0 -> pkg in r.list("apps"); 1 -> pkg !in r.list("apps"); else -> true }

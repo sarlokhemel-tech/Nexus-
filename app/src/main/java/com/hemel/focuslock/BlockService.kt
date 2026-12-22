@@ -39,11 +39,8 @@ class BlockService : AccessibilityService() {
             val pkg = current() ?: return
             if (!getSystemService(PowerManager::class.java).isInteractive) return
             s.add("st$pkg")
-            for (r in s.rules) {
-                val t = s.task(r) ?: continue
-                if (r.optBoolean("on") && ((t.type == "app" && t.target == pkg) ||
-                    (t.type == "chrome" && pkg == CHROME && onSite(bar(pkg), t.target)))) s.tick(t)
-            }
+            for (r in s.rules.filter { it.optBoolean("on") }) for (t in s.tasksOf(r))
+                if ((t.type == "app" && t.target == pkg) || (t.type == "chrome" && pkg == CHROME && onSite(bar(pkg), t.target))) s.tick(t)
             usage(pkg)
             check(pkg)
             // Split screen: check the other app windows too
@@ -118,10 +115,9 @@ class BlockService : AccessibilityService() {
                 rootInActiveWindow?.findAccessibilityNodeInfosByText("Private DNS")?.isNotEmpty() == true) return back()
             val mode = r.optInt("mode")
             if (pkg == home && mode != 2) continue
-            val t = s.task(r)
             val url = bar(pkg)
-            val taskOpen = t != null && ((t.type == "app" && t.target == pkg) ||
-                (t.type == "chrome" && pkg == CHROME && (url == null || onSite(url, t.target))))
+            val taskOpen = s.tasksOf(r).any { t -> !s.over(t) && ((t.type == "app" && t.target == pkg) ||
+                (t.type == "chrome" && pkg == CHROME && (url == null || onSite(url, t.target)))) }
             if (!taskOpen && s.blocks(r, pkg)) return block(r, mode)
             val sites = r.list("sites")
             if (url != null && sites.isNotEmpty() && sites.any { clean(url).contains(clean(it)) } != (r.optInt("siteMode") == 1)) return back()
@@ -134,9 +130,8 @@ class BlockService : AccessibilityService() {
         last = SystemClock.elapsedRealtime()
         if (r.optBoolean("audio")) getSystemService(AudioManager::class.java)
             .requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
-        if (mode == 2 && s.task(r) == null && Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-        else startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        toast("Locked by ${r.optString("name")}")
+        if (mode == 2 && s.tasksOf(r).isEmpty() && Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        else startActivity(Intent(this, LockActivity::class.java).putExtra("id", r.getString("id")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
     }
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         current()?.let { check(it) }
