@@ -151,27 +151,35 @@ class MacroService : AccessibilityService() {
         val size = dp(s.getInt("size"))
         add(pad, size, size, pts[2])
         var sx = 0f; var sy = 0f; var t = 0L
+        var x = 0f; var y = 0f; var fired = false
+        fun fire(hold: Boolean) {
+            var angle = atan2(y, x)
+            val ways = intArrayOf(0, 8, 4)[s.getInt("dir")]
+            if (ways > 0) { val step = (2 * PI / ways).toFloat(); angle = (angle / step).roundToInt() * step }
+            // the game stick moves exactly as far as the finger did
+            val len = hypot(x, y)
+            val end = PointF(pts[1].x + cos(angle) * len, pts[1].y + sin(angle) * len)
+            val id = ++run
+            handler.postDelayed({ if (id == run) macro(s, pts[0], pts[1], end, hold, id) }, 40)
+        }
         pad.setOnTouchListener { _, e ->
-            val x = e.rawX - sx; val y = e.rawY - sy
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { run++; sx = e.rawX; sy = e.rawY; t = e.eventTime }
+                MotionEvent.ACTION_DOWN -> {
+                    val down = ++run; sx = e.rawX; sy = e.rawY; t = e.eventTime; x = 0f; y = 0f; fired = false
+                    if (s.optInt("live") == 1) handler.postDelayed({
+                        if (down == run && hypot(x, y) > dp(8)) { fired = true; fire(true) }
+                    }, s.getInt("hold").toLong())
+                }
                 MotionEvent.ACTION_MOVE -> {
+                    x = e.rawX - sx; y = e.rawY - sy
                     val k = min(1f, size * .3f / max(hypot(x, y), 1f))
                     pad.knob(x * k, y * k)
                 }
                 MotionEvent.ACTION_CANCEL -> pad.knob(0f, 0f)
                 MotionEvent.ACTION_UP -> {
                     pad.knob(0f, 0f)
-                    if (hypot(x, y) > dp(20)) {
-                        var angle = atan2(y, x)
-                        val ways = intArrayOf(0, 8, 4)[s.getInt("dir")]
-                        if (ways > 0) { val step = (2 * PI / ways).toFloat(); angle = (angle / step).roundToInt() * step }
-                        val reach = dp(s.getInt("reach"))
-                        val end = PointF(pts[1].x + cos(angle) * reach, pts[1].y + sin(angle) * reach)
-                        val hold = e.eventTime - t >= s.getInt("hold")
-                        val id = ++run
-                        handler.postDelayed({ if (id == run) macro(s, pts[0], pts[1], end, hold, id) }, 40)
-                    }
+                    x = e.rawX - sx; y = e.rawY - sy
+                    if (!fired && hypot(x, y) > dp(8)) fire(e.eventTime - t >= s.getInt("hold"))
                 }
             }
             true
@@ -187,8 +195,6 @@ class MacroService : AccessibilityService() {
             override fun onCompleted(d: GestureDescription?) = done()
         }, handler)
     }
-    private fun one(s: StrokeDescription) = GestureDescription.Builder().addStroke(s).build()
-
     private fun macro(s: JSONObject, button: PointF, stick: PointF, end: PointF, hold: Boolean, id: Int) {
         val g = GestureDescription.Builder()
             .addStroke(StrokeDescription(line(button, button), 0, 20))
@@ -197,18 +203,23 @@ class MacroService : AccessibilityService() {
         send(g) {
             if (hold) handler.postDelayed({
                 if (id == run) {
-                    val first = StrokeDescription(line(stick, end), 0, 60, true)
-                    send(one(first)) { keep(first, end, id, false) }
+                    val press = StrokeDescription(line(button, button), 0, 60, true)
+                    val push = StrokeDescription(line(stick, end), 0, 60, true)
+                    send(two(press, push)) { keep(press, push, button, end, id, false) }
                 }
             }, 30)
         }
     }
 
-    private fun keep(prev: StrokeDescription, end: PointF, id: Int, odd: Boolean) {
+    private fun two(a: StrokeDescription, b: StrokeDescription) =
+        GestureDescription.Builder().addStroke(a).addStroke(b).build()
+
+    // keeps the button and the stick pressed until the next touch
+    private fun keep(press: StrokeDescription, push: StrokeDescription, button: PointF, end: PointF, id: Int, odd: Boolean) {
         if (id != run) return
-        val a = PointF(end.x + if (odd) 1f else 0f, end.y)
-        val b = PointF(end.x + if (odd) 0f else 1f, end.y)
-        val next = prev.continueStroke(line(a, b), 0, 100, true)
-        send(one(next)) { keep(next, end, id, !odd) }
+        fun jitter(p: PointF) = line(PointF(p.x + if (odd) 1f else 0f, p.y), PointF(p.x + if (odd) 0f else 1f, p.y))
+        val nextPress = press.continueStroke(jitter(button), 0, 100, true)
+        val nextPush = push.continueStroke(jitter(end), 0, 100, true)
+        send(two(nextPress, nextPush)) { keep(nextPress, nextPush, button, end, id, !odd) }
     }
 }

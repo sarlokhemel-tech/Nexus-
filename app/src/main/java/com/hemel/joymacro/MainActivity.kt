@@ -44,7 +44,7 @@ class MainActivity : Activity() {
         toggle(page, "Show joysticks", pref.getBoolean("on", false)) { pref.edit().putBoolean("on", it).apply() }
         Store.list(Store.all(this)).forEach { card(it.getInt("id"), it) }
         button(page, "Add joystick") { open = Store.create(this); draw() }
-        text(page, "Quick drag: tap and flick. Drag, wait, then let go: keep holding until you touch the screen.\n" +
+        text(page, "Quick drag: tap and flick. Long drag: keep holding the button and stick.\n" +
             "Any other finger on the screen is interrupted while a swipe runs.\n" +
             "Tip: edit Quick Settings and add the FlickPad tile.")
     }
@@ -64,7 +64,7 @@ class MainActivity : Activity() {
         if (open != id) return
         choice(box, "Design", STYLES, id, "style", s)
         choice(box, "Direction", DIRECTIONS, id, "dir", s)
-        slider(box, "Swipe distance (dp)", id, "reach", s, 20, 160)
+        choice(box, "Hold mode", arrayOf("After you let go", "While holding (test)"), id, "live", s)
         slider(box, "Swipe time (ms)", id, "swipe", s, 30, 250)
         slider(box, "Delay after tap (ms)", id, "gap", s, 25, 200)
         slider(box, "Hold starts after (ms)", id, "hold", s, 200, 1000)
@@ -77,7 +77,7 @@ class MainActivity : Activity() {
     }
 
     private fun choice(box: LinearLayout, label: String, items: Array<String>, id: Int, key: String, s: org.json.JSONObject) {
-        var now = s.getInt(key)
+        var now = s.optInt(key)
         val b = Button(this).apply { isAllCaps = false; text = "$label: ${items[now]}" }
         b.setOnClickListener {
             now = (now + 1) % items.size; b.text = "$label: ${items[now]}"
