@@ -38,7 +38,7 @@ class MainActivity : Activity() {
         to.addView(v, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 8, 0, 8) })
     }
     private fun card(title: String, info: String = "") = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(36, 28, 36, 28); background = round(Color.parseColor("#101E27"))
+        orientation = LinearLayout.VERTICAL; setPadding(36, 28, 36, 28); background = round(Color.parseColor("#101E27")).apply { setStroke(2, Color.parseColor("#1F3644")) }
         text(this, title, 21f)
         if (info.isNotEmpty()) text(this, "ⓘ $info", 13f)
         box.addView(this, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 18, 0, 18) })
@@ -68,14 +68,14 @@ class MainActivity : Activity() {
         view.post { view.scrollTo(0, y) }
     }
     private fun home() {
-        val locked = s.rules.count { s.active(it) }
-        text(box, "🔒 FocusLock", 28f)
-        text(box, if (locked == 0) "Nothing is locked right now" else "$locked lockout(s) active now", 15f)
+        dashboard(box, s)
         if (!enabledService()) button(box, "⚠ Turn on Accessibility to start blocking", Color.parseColor("#C62828")) { permissions() }
-        val todo = s.rules.filter { it.optBoolean("on") }.flatMap { s.tasksOf(it) }
+        val todo = s.rules.filter { it.optBoolean("on") && (it.optString("kind") != "use" || s.active(it)) }.flatMap { s.tasksOf(it) }
         if (todo.isNotEmpty()) card("Today's Tasks").also { c -> todo.forEach { taskButton(c, s, it) } }
-        section("Regular Lockouts", "reg")
-        section("Usage Based Lockouts", "use")
+        tiles()
+        section("🤖  AI Lockouts", "ai")
+        section("⏰  Regular Lockouts", "reg")
+        section("📈  Usage Based Lockouts", "use")
         val quick = s.rules.filter { it.optString("kind") == "quick" && s.active(it) }
         val c = card("Quick Lockout")
         quick.forEach { ruleButton(c, it) }
@@ -86,14 +86,58 @@ class MainActivity : Activity() {
                 s.put(r); s.setTime("uq", System.currentTimeMillis() + m[i] * 60000L); draw()
             }.show()
         }
-        button(box, "📊 Usage statistics") { stats() }
-        button(box, "⚙ Settings") { auth { settings() } }
+        
+    }
+    private fun tile(x: String, size: Float, colors: IntArray, f: () -> Unit) = TextView(this).apply {
+        text = x; textSize = size; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setPadding(20, 40, 20, 40)
+        background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, colors).apply { cornerRadius = 48f }
+        setOnClickListener { f() }
+    }
+    private fun tiles() {
+        box.addView(tile("✨  Tell your AI what to lock\nAny condition, any time", 18f, intArrayOf(Color.parseColor("#6A1B9A"), Color.parseColor("#1E88E5"))) {
+            auth { if (enabledService()) startActivity(Intent(this, AiActivity::class.java).putExtra("plan", true)) else toast("Turn on Accessibility first") }
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 12, 0, 12) })
+        val items = listOf<Pair<String, () -> Unit>>(
+            "💬\nAI Chat" to { startActivity(Intent(this, AiActivity::class.java)) },
+            "🗓\nRoutine" to { auth { routineMenu(s) { draw() } } },
+            "🛡\nScreen Guard" to { auth { guardMenu(s) } },
+            "📊\nStatistics" to { stats() },
+            "🔑\nAI Keys" to { auth { aiKeys(s) } },
+            "⚙\nSettings" to { auth { settings() } })
+        val dark = intArrayOf(Color.parseColor("#1B2E3C"), Color.parseColor("#122029"))
+        items.chunked(3).forEach { group ->
+            val row = LinearLayout(this)
+            box.addView(row)
+            group.forEach { (name, go) ->
+                row.addView(tile(name, 14f, dark, go), LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8, 8, 8, 8) })
+            }
+        }
+    }
+    private fun nice(d: String) = "${d.substring(6)}/${d.substring(4, 6)}/${d.substring(0, 4)}"
+    private fun pickDate(r: JSONObject) {
+        val c = java.util.Calendar.getInstance()
+        val d = android.app.DatePickerDialog(this, { _, y, mo, day ->
+            r.put("till", "%04d%02d%02d".format(java.util.Locale.US, y, mo + 1, day)).put("date", ""); draw()
+        }, c[java.util.Calendar.YEAR], c[java.util.Calendar.MONTH], c[java.util.Calendar.DAY_OF_MONTH])
+        d.datePicker.minDate = System.currentTimeMillis() - 1000
+        d.setButton(DialogInterface.BUTTON_NEUTRAL, "No end date") { _, _ -> r.put("till", ""); draw() }
+        d.show()
+    }
+    private fun saveRule(r: JSONObject) {
+        fun save(strict: Boolean) { s.put(r.put("strict", strict)); edit = null; draw() }
+        val till = r.optString("till")
+        if (till.isEmpty() || till < s.today()) return save(false)
+        AlertDialog.Builder(this).setTitle("Until ${nice(till)} you cannot change or delete this")
+            .setMessage("It locks every chosen day from ${clock(r.optInt("from"))} to ${clock(r.optInt("to"))}.")
+            .setPositiveButton("Commit") { _, _ -> save(false) }
+            .setNeutralButton("Commit + lock Settings") { _, _ -> save(true) }
+            .setNegativeButton("Cancel", null).show()
     }
     private fun section(title: String, kind: String) {
-        val c = card(title, if (kind == "reg") "Locks on a fixed schedule." else "Locks automatically after too much usage.")
+        val c = card(title, if (kind == "ai") "Only the AI can open it before the end time." else if (kind == "reg") "Locks on a fixed schedule." else "Locks automatically after too much usage.")
         val on = s.p.getBoolean("on_$kind", true)
         button(c, if (on) "Section: ON" else "Section: OFF") {
-            if (s.rules.any { it.optString("kind") == kind && s.active(it) }) toast("A lockout is active")
+            if (s.rules.any { it.optString("kind") == kind && (s.active(it) || s.committed(it)) }) toast("A lockout is active")
             else auth { s.p.edit().putBoolean("on_$kind", !on).apply(); draw() }
         }
         button(c, "+  New lockout", blue) { auth {
@@ -105,7 +149,7 @@ class MainActivity : Activity() {
     private fun ruleButton(c: LinearLayout, r: JSONObject) {
         val state = if (s.active(r)) "🔒 LOCKED" else if (r.optBoolean("on")) "On" else "Off"
         val time = if (r.optString("kind") == "quick") "Until " + java.text.DateFormat.getTimeInstance(3).format(s.time("uq"))
-            else "${clock(r.optInt("from"))} - ${clock(r.optInt("to"))}\n${days(r)}"
+            else "${clock(r.optInt("from"))} - ${clock(r.optInt("to"))}\n${days(r)}" + if (r.optString("till").isEmpty()) "" else "\n🔐 until ${nice(r.optString("till"))}"
         val tags = "🚫${r.list("apps").size}  🌐${r.list("sites").size}" + (if (r.optInt("brk") > 0) "  ⏸" else "") + (if (s.tasksOf(r).isNotEmpty()) "  🎓${s.tasksOf(r).size}" else "")
         button(c, "${r.optString("name")}  •  $state\n$time\n$tags", if (s.active(r)) Color.parseColor("#8E2F39") else surface) { auth { edit = JSONObject(r.toString()); draw() } }
     }
@@ -126,8 +170,8 @@ class MainActivity : Activity() {
             text(status, if (timed) "Used: ${n / 60} of ${r.optInt("limit")} min" else "Count: $n of $lim")
             status.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = lim; progress = n })
         }
-        if (saved != null && s.active(saved)) {
-            text(status, "Locked now: you can add more, but not remove anything.")
+        if (saved != null && (s.active(saved) || s.committed(saved))) {
+            text(status, "Protected: nothing can be removed or changed until it ends.")
             s.tasksOf(r).forEach { taskButton(status, s, it) }
             if (r.optInt("mode") == 0) button(status, "+ Block more apps") { chooseApps(r, "apps", true) }
             if (r.optInt("siteMode") == 0) button(status, "+ Block more websites") {
@@ -158,6 +202,8 @@ class MainActivity : Activity() {
         button(time, (if (once) "◉ " else "○ ") + "Only once (today)", if (once) blue else Color.DKGRAY) { r.put("date", s.today()); draw() }
         button(time, "From ${clock(r.optInt("from"))}") { pick(r, "from") }
         button(time, "To ${clock(r.optInt("to"))}") { pick(r, "to") }
+        val end = r.optString("till")
+        button(time, if (end.isEmpty()) "📅 Lock until date: not set" else "📅 Lock until ${nice(end)}") { pickDate(r) }
         val row = LinearLayout(this).also { time.addView(it) }
         for (i in intArrayOf(1, 2, 3, 4, 5, 6, 0)) {
             val on = r.optInt("days") and (1 shl i) != 0
@@ -165,7 +211,16 @@ class MainActivity : Activity() {
                 background = round(if (on) blue else Color.DKGRAY); setOnClickListener { r.put("days", r.optInt("days") xor (1 shl i)); draw() } }
             row.addView(d, LinearLayout.LayoutParams(0, 110, 1f).apply { setMargins(4, 8, 4, 8) })
         }
-        if (r.optString("kind") == "reg") {
+        if (r.optString("kind") == "ai") {
+            val ai = r.optJSONObject("ai") ?: JSONObject().put("doc", true).also { r.put("ai", it) }
+            val c = card("AI decides the unlock", "These cannot be changed while locked.")
+            button(c, "Rule for the AI: ${ai.optString("prompt").take(60)}") { input("When may the AI unlock?", ai.optString("prompt")) { ai.put("prompt", it) } }
+            button(c, "About me (${ai.optString("memory").length} characters)") { input("Personal notes", ai.optString("memory")) { ai.put("memory", it) } }
+            button(c, "+ Add reference file (PDF not supported; DOCX, TXT)") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 3) }
+            button(c, (if (ai.optBoolean("doc")) "☑ " else "☐ ") + "A document or photo is required") { ai.put("doc", !ai.optBoolean("doc")); draw() }
+        }
+        run {
             val c = card("② Tasks to unlock", "Optional. The lock opens early only when ALL tasks are done.")
             s.tasksOf(r).forEachIndexed { i, t ->
                 taskButton(c, s, t)
@@ -176,7 +231,8 @@ class MainActivity : Activity() {
         val a = card("③ Apps to block")
         listOf("Block chosen apps", "Allow only chosen apps", "Allow lock screen only").forEachIndexed { i, n ->
             button(a, (if (r.optInt("mode") == i) "◉ " else "○ ") + n, if (r.optInt("mode") == i) blue else Color.DKGRAY) { r.put("mode", i); draw() } }
-        button(a, "Choose apps (${r.list("apps").size})") { chooseApps(r) }
+        if (r.optInt("mode") != 2) button(a, if (r.optInt("mode") == 1) "✅ Apps to keep OPEN (${r.list("apps").size}), all others blocked"
+            else "🚫 Apps to BLOCK (${r.list("apps").size})", blue) { chooseApps(r) }
         val w = card("④ Websites")
         button(w, if (r.optInt("siteMode") == 0) "Mode: Block these websites" else "Mode: Allow only these websites") { r.put("siteMode", 1 - r.optInt("siteMode")); draw() }
         button(w, "Websites (${r.list("sites").size})") {
@@ -197,7 +253,7 @@ class MainActivity : Activity() {
         button(bar, "Save lockout", Color.parseColor(if (need == null) "#2E7D32" else "#455A64")) {
             if (need != null) toast(need) else {
                 if (r.optString("name").isEmpty()) r.put("name", "Lockout")
-                s.put(r); edit = null; draw()
+                saveRule(r)
             }
         }
         if (saved != null) button(box, "Duplicate") {
@@ -216,6 +272,9 @@ class MainActivity : Activity() {
         r.optString("kind") == "use" && r.optInt("trig") % 2 == 0 && r.list("watch").isEmpty() -> "Select the watched apps"
         r.optString("date").isEmpty() && r.optInt("days") == 0 -> "Select at least one day"
         r.optInt("from") == r.optInt("to") -> "From and To cannot be the same"
+        r.optInt("mode") == 1 && r.list("apps").isEmpty() -> "Select the apps to keep open"
+        r.optString("kind") == "ai" && r.optJSONObject("ai")?.optString("prompt").isNullOrBlank() -> "Write the rule for the AI"
+        r.optString("kind") == "ai" && s.p.getString("gkey", "").isNullOrEmpty() && s.p.getString("qkey", "").isNullOrEmpty() -> "Add a Gemini or Groq API key first (home screen)"
         else -> null
     }
     private fun pick(r: JSONObject, k: String) =
@@ -235,15 +294,19 @@ class MainActivity : Activity() {
             .setPositiveButton("OK") { _, _ -> r.put(k, JSONArray((if (addOnly) sel + r.list(k) else sel).toList())); if (addOnly) commit(r); draw() }.show()
     }
     private fun setTask(r: JSONObject, type: String, target: String) = input("Required minutes", "30") { v ->
+        val old = s.rules.find { it.getString("id") == r.getString("id") }
+        // While locked, a task must not open something this lockout blocks
+        if (old != null && (s.active(old) || s.committed(old)) && ((type == "app" && s.blocks(old, target)) ||
+                (type == "chrome" && s.blocks(old, BlockService.CHROME)))) return@input toast("That app is blocked by this lockout")
         val a = r.optJSONArray("tasks") ?: JSONArray()
         a.put(JSONObject().put("id", System.currentTimeMillis().toString()).put("type", type).put("target", target)
-            .put("min", (v.toIntOrNull() ?: 30).coerceIn(1, 600)))
+            .put("min", (v.toIntOrNull() ?: 30).coerceIn(1, 1440)))
         r.put("tasks", a); commit(r)
     }
     // While locked, additions are saved at once
     private fun commit(r: JSONObject) {
         val old = s.rules.find { it.getString("id") == r.getString("id") }
-        if (old != null && s.active(old)) s.put(r)
+        if (old != null && (s.active(old) || s.committed(old))) s.put(r)
     }
     private fun newTask(r: JSONObject) {
         val types = arrayOf("web", "chrome", "pdf", "app")
@@ -271,6 +334,15 @@ class MainActivity : Activity() {
     override fun onActivityResult(q: Int, res: Int, d: Intent?) {
         val u = d?.data ?: return
         val r = edit ?: return
+        if (q == 3) {
+            try {
+                val ai = r.getJSONObject("ai")
+                val doc = readDoc(u)
+                if (doc.images.isNotEmpty()) toast("Use a DOCX or text file")
+                else ai.put("memory", ai.optString("memory") + "\n" + doc.text)
+            } catch (e: Exception) { toast("Cannot read file") }
+            draw(); return
+        }
         contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         setTask(r, "pdf", u.toString())
     }
@@ -287,7 +359,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Settings").setItems(items) { _, i ->
             when {
                 i == 0 -> permissions()
-                s.rules.any { s.active(it) } -> toast("A lockout is active")
+                s.busy() -> toast("A lockout is active")
                 i == 1 -> input("New password (empty = none)", "") { s.p.edit().putString("pw", it).apply() }
                 i == 2 -> s.p.edit().putBoolean("tamper", !tamper).apply()
                 else -> s.p.edit().putBoolean("warn", !warn).apply()

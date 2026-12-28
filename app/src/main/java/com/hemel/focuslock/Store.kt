@@ -26,6 +26,8 @@ class Store(private val c: Context) {
     fun time(k: String) = p.getLong(k, 0L)
     fun setTime(k: String, v: Long) = p.edit().putLong(k, v).apply()
     fun scheduled(r: JSONObject): Boolean {
+        val till = r.optString("till")
+        if (till.isNotEmpty() && today() > till) return false
         val c = Calendar.getInstance()
         val m = c[Calendar.HOUR_OF_DAY] * 60 + c[Calendar.MINUTE]
         val from = r.optInt("from"); val to = r.optInt("to")
@@ -36,10 +38,12 @@ class Store(private val c: Context) {
     fun active(r: JSONObject): Boolean {
         if (!r.optBoolean("on") || !p.getBoolean("on_" + r.optString("kind"), true) || !near(r)) return false
         // A lockout with nothing selected never turns on
-        if (r.optString("kind") != "quick" && r.optInt("mode") == 0 && r.list("apps").isEmpty() && r.list("sites").isEmpty()) return false
+        if (r.optString("kind") != "quick" && r.optInt("mode") != 2 && r.list("apps").isEmpty() && (r.optInt("mode") == 1 || r.list("sites").isEmpty())) return false
         val t = tasksOf(r)
-        if (t.isNotEmpty() && t.all { over(it) }) return false
-        return if (r.optString("kind") == "reg") scheduled(r) else System.currentTimeMillis() < time("u" + r.getString("id"))
+        val done = t.all { over(it) }
+        // An AI lockout opens only with the AI's approval (and any tasks)
+        if (if (r.has("ai")) done && p.getBoolean(today() + "ok" + r.getString("id"), false) else t.isNotEmpty() && done) return false
+        return if (r.optString("kind") in listOf("reg", "ai")) scheduled(r) else System.currentTimeMillis() < time("u" + r.getString("id"))
     }
     fun blocks(r: JSONObject, pkg: String) = when (r.optInt("mode")) { 0 -> pkg in r.list("apps"); 1 -> pkg !in r.list("apps"); else -> true }
     @android.annotation.SuppressLint("MissingPermission")

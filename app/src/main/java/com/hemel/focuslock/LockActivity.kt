@@ -48,12 +48,14 @@ class LockActivity : Activity() {
             text = x; textSize = size; setTextColor(color); gravity = Gravity.CENTER; setPadding(0, 12, 0, 12) })
         line("🔒", 72f)
         line("This app is locked", 26f)
-        val until = if (r.optString("kind") == "reg") clock(r.optInt("to"))
+        val until = if (r.optString("kind") in listOf("reg", "ai")) clock(r.optInt("to"))
             else java.text.DateFormat.getTimeInstance(3).format(s.time("u" + r.getString("id")))
         line("${r.optString("name")} • until $until", 16f, Color.LTGRAY)
         val tasks = s.tasksOf(r)
         if (tasks.isNotEmpty()) line("Finish these to unlock", 16f, Color.parseColor("#4FC3F7"))
         tasks.forEach { taskButton(box, s, it) }
+        if (r.has("ai")) box.addView(Button(this).apply { text = "💬 Talk to AI to unlock"; isAllCaps = false
+            setOnClickListener { startActivity(Intent(this@LockActivity, AiActivity::class.java).putExtra("id", r.getString("id"))) } })
         box.addView(Button(this).apply { text = "Go to Home"; isAllCaps = false; setTextColor(Color.WHITE)
             background = round(Color.parseColor("#0288D1")); setOnClickListener { home() } },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = 48 })

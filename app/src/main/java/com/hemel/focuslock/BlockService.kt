@@ -20,6 +20,7 @@ class BlockService : AccessibilityService() {
     private var last = 0L
     private var prev = ""
     private var gpsOn = false
+    private lateinit var screen: ScreenGuard
     private val unlock = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) { s.add("unl"); counting(3).forEach { count(it) } }
     }
@@ -33,6 +34,8 @@ class BlockService : AccessibilityService() {
         override fun run() {
             h.postDelayed(this, 1000)
             quiet()
+            screen.scan()
+            remind()
             if (!gpsOn && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == 0) try {
                 getSystemService(LocationManager::class.java).requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 60000L, 50f, gps); gpsOn = true
             } catch (e: Exception) {}
@@ -43,17 +46,51 @@ class BlockService : AccessibilityService() {
                 if ((t.type == "app" && t.target == pkg) || (t.type == "chrome" && pkg == CHROME && onSite(bar(pkg), t.target))) s.tick(t)
             usage(pkg)
             check(pkg)
-            // Split screen: check the other app windows too
-            windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                .mapNotNull { it.root?.packageName?.toString() }.filter { it != pkg }.forEach { check(it) }
         }
     }
     override fun onServiceConnected() {
         s = Store(this)
+        screen = ScreenGuard(this, s, h)
         val dated = Regex("\\d{8}.*")
         s.p.edit().apply { s.p.all.keys.filter { dated.matches(it) && !it.startsWith(s.today()) }.forEach { remove(it) } }.apply()
         registerReceiver(unlock, IntentFilter(Intent.ACTION_USER_PRESENT))
         h.post(loop)
+    }
+    // Reminder, 10-minute warning and deadline notice for routine tasks
+    private fun remind() {
+        val c = java.util.Calendar.getInstance()
+        val now = c[java.util.Calendar.HOUR_OF_DAY] * 60 + c[java.util.Calendar.MINUTE]
+        for (r in s.rules) {
+            val id = r.optString("id")
+            val till = r.optString("till")
+            if (!r.has("remind") || !r.optBoolean("on") || (till.isNotEmpty() && s.today() > till) || s.p.getBoolean(s.today() + "ok$id", false)) continue
+            val due = r.optInt("from")
+            val stage = if (now >= due) 4 else if (now >= due - 10) 3 else if (now >= (r.optInt("remind") + due) / 2) 2 else if (now >= r.optInt("remind")) 1 else 0
+            if (stage <= s.num("n$id")) continue
+            s.add("n$id", stage - s.num("n$id"))
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(android.app.NotificationChannel("guard", "Sentinel AI reminders", NotificationManager.IMPORTANCE_HIGH))
+            val open = android.app.PendingIntent.getActivity(this, id.hashCode(), Intent(this, AiActivity::class.java).putExtra("id", id),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+            val say = when (stage) { 4 -> "Time is up. Show your proof to unlock."; 3 -> "10 minutes left."; 2 -> "Half the time is gone."; else -> "Time to start. Deadline ${clock(due)}." }
+            fun post(x: String) = nm.notify(id.hashCode(), android.app.Notification.Builder(this, "guard").setSmallIcon(R.drawable.lock)
+                .setContentTitle("🛡 " + r.optString("name")).setContentText(x).setStyle(android.app.Notification.BigTextStyle().bigText(x))
+                .setContentIntent(open).setOnlyAlertOnce(true).setAutoCancel(true).build())
+            post(say)
+            // Replace the plain text with a message written by the AI, when a key and network are available
+            val gem = s.p.getString("prov", "gemini") == "gemini"
+            val key = s.p.getString(if (gem) "gkey" else "qkey", "") ?: ""
+            if (key.isNotEmpty()) Thread {
+                try {
+                    val notes = r.optJSONObject("ai")?.optString("memory").orEmpty().take(2000)
+                    val text = askAi(s, gem, key, "You are the user's strict but kind routine guard. Write one phone reminder in Bengali, " +
+                        "at most 25 words, specific to the task. Output only the reminder.",
+                        listOf(Msg(true, "Task: ${r.optString("name")}. Status: $say Deadline: ${clock(due)}. About me: $notes")))
+                        .replace(Regex("(?s)<think>.*?</think>"), "").trim()
+                    if (text.isNotEmpty()) h.post { post(text) }
+                } catch (e: Exception) {}
+            }.start()
+        }
     }
     private fun current() = rootInActiveWindow?.packageName?.toString()
     private fun counting(trigger: Int) = s.rules.filter {
@@ -66,7 +103,10 @@ class BlockService : AccessibilityService() {
         if (s.time("cp$id") != period) { s.setTime("cp$id", period); s.p.edit().putInt("c$id", 0).apply() }
         val n = s.p.getInt("c$id", 0) + 1
         val max = r.optInt("limit", 20) * (if (r.optInt("trig") < 2) 60 else 1)
-        if (n >= max) s.setTime("u$id", now + r.optInt("dur", 60) * 60000L)
+        if (n >= max) {
+            s.tasksOf(r).forEach { s.p.edit().remove(s.today() + "t" + it.id).apply() }
+            s.setTime("u$id", now + r.optInt("dur", 60) * 60000L)
+        }
         else if (n == max * 8 / 10 && s.p.getBoolean("warn", true)) toast("Almost at the limit: ${r.optString("name")}")
         s.p.edit().putInt("c$id", if (n >= max) 0 else n).apply()
     }
@@ -103,18 +143,21 @@ class BlockService : AccessibilityService() {
     }
 
     private fun check(pkg: String) {
-        if (pkg == packageName || pkg == "com.android.systemui" || pkg == "com.android.phone" || pkg == "com.android.server.telecom") return
+        if (pkg == packageName || pkg == "com.android.systemui" || pkg.contains("documentsui") || pkg.contains("providers.media") || pkg == "com.android.phone" || pkg == "com.android.server.telecom") return
         if (pkg == getSystemService(TelecomManager::class.java).defaultDialerPackage) return
         if (Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$pkg/") == true) return
-        val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
+        val homes = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).map { it.activityInfo.packageName }
         val guard = pkg == "com.android.settings" || pkg.endsWith("packageinstaller")
+        if (guard && s.rules.any { it.optBoolean("strict") && s.committed(it) }) {
+            performGlobalAction(GLOBAL_ACTION_HOME); toast("Settings are locked until your commitment ends"); return
+        }
         for (r in s.rules.filter { s.active(it) }) {
             if (s.onBreak(r) && !guard) continue
             if (guard && s.p.getBoolean("tamper", true)) return block(r, 0)
             if (r.optBoolean("dns") && pkg == "com.android.settings" &&
                 rootInActiveWindow?.findAccessibilityNodeInfosByText("Private DNS")?.isNotEmpty() == true) return back()
             val mode = r.optInt("mode")
-            if (pkg == home && mode != 2) continue
+            if (pkg in homes && mode != 2) continue
             val url = bar(pkg)
             val taskOpen = s.tasksOf(r).any { t -> !s.over(t) && ((t.type == "app" && t.target == pkg) ||
                 (t.type == "chrome" && pkg == CHROME && (url == null || onSite(url, t.target)))) }
@@ -134,7 +177,8 @@ class BlockService : AccessibilityService() {
         else startActivity(Intent(this, LockActivity::class.java).putExtra("id", r.getString("id")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
     }
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        current()?.let { check(it) }
+        screen.scan()
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) current()?.let { check(it) }
     }
     override fun onInterrupt() {}
     override fun onDestroy() { h.removeCallbacks(loop); super.onDestroy() }
